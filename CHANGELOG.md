@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.3 — 2026-12-01
+
 - Tested with π 1.7.0. The tests now run on `@earendil-works/pi-coding-agent` and `@earendil-works/pi-ai` 1.7.0 (0.3.2 was tested on 1.5.2) and pass, the run inside a real π session included. The oldest supported π is still 1.2.0. The extension code did not change.
 
 ## 0.3.2 — 2026-11-22
