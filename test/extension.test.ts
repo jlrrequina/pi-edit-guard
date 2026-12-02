@@ -348,6 +348,75 @@ test("retention: keepRuns from config.json keeps the newest runs of the session"
   }
 });
 
+test("retention: the next run's snapshot waits until the retention of the store has finished, so the run is covered", { skip: process.platform === "win32" }, async () => {
+  const p = project();
+  const bin = tempDir("peg-bin-");
+  const path = process.env.PATH;
+  try {
+    mkdirSync(join(p.agent, "pi-edit-guard"), { recursive: true });
+    writeFileSync(join(p.agent, "pi-edit-guard", "config.json"), JSON.stringify({ keepRuns: 1 }));
+    // A git that logs when each command starts and ends, and whose repack waits 0.5 s first, as on a large store:
+    // retention's repack and prune remove the empty object directories a concurrent write-tree writes into.
+    const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    const log = join(bin, "git.log");
+    writeFileSync(
+      join(bin, "git"),
+      `#!/bin/sh\nsub=""; skip=0\nfor a in "$@"; do\n  if [ "$skip" = 1 ]; then skip=0; continue; fi\n  case "$a" in -c) skip=1 ;; -*) ;; *) sub="$a"; break ;; esac\ndone\necho "start $sub" >> "${log}"\nif [ "$sub" = repack ]; then sleep 0.5; fi\n"${realGit}" "$@"\ncode=$?\necho "end $sub" >> "${log}"\nexit $code\n`,
+    );
+    chmodSync(join(bin, "git"), 0o755);
+    process.env.PATH = `${bin}:${path}`;
+    const h = new Harness(p.root);
+    await h.startSession();
+    for (let i = 0; i < 3; i++) await h.run(() => h.call("bash", { command: `echo ${i} > n.txt` }));
+    const sid = h.sm.getSessionId();
+    for (let i = 0; i < 50 && (await p.refs()).length > 1; i++) await new Promise((r) => setTimeout(r, 100));
+    assert.deepEqual(await p.refs(), [`refs/runs/${sid}/3`]);
+    assert.match(await h.command("guard"), /run 3: covered/);
+    assert.ok(!h.notes.some((n) => n.message.includes("snapshot failed")), JSON.stringify(h.notes));
+    const lines = readFileSync(log, "utf8").split("\n");
+    assert.ok(lines.includes("start repack"), "retention repacked");
+    let retaining = false;
+    for (const line of lines) {
+      if (line === "start repack") retaining = true;
+      else if (line === "end prune") retaining = false;
+      else if (retaining) assert.doesNotMatch(line, /^start (add|write-tree|commit-tree)$/, "no snapshot writes while retention repacks or prunes");
+    }
+  } finally {
+    process.env.PATH = path;
+    cleanup(bin);
+    p.done();
+  }
+});
+
+test("snapshot: a loose object git could not create, because another process's retention removed its directory, is written again, so the run is covered", { skip: process.platform === "win32" }, async () => {
+  const p = project();
+  const bin = tempDir("peg-bin-");
+  const path = process.env.PATH;
+  try {
+    // A git whose second write-tree (the run's; the first is the warm-up's) fails as when another process's
+    // prune removes the object directory between git creating it and writing the tree into it.
+    const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+    const count = join(bin, "write-tree.count");
+    writeFileSync(
+      join(bin, "git"),
+      `#!/bin/sh\ncase " $* " in *" write-tree "*) n=$(cat "${count}" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "${count}"; if [ "$n" = 2 ]; then echo "error: unable to create temporary file: No such file or directory" >&2; echo "fatal: git-write-tree: error building trees" >&2; exit 128; fi;; esac\nexec "${realGit}" "$@"\n`,
+    );
+    chmodSync(join(bin, "git"), 0o755);
+    process.env.PATH = `${bin}:${path}`;
+    const h = new Harness(p.root);
+    await h.startSession();
+    await h.run(() => h.call("bash", { command: "echo 1 > n.txt" }));
+    assert.equal(readFileSync(count, "utf8").trim(), "3", "the run's write-tree failed once and ran again");
+    assert.deepEqual(await p.refs(), [`refs/runs/${h.sm.getSessionId()}/1`]);
+    assert.match(await h.command("guard"), /run 1: covered/);
+    assert.ok(!h.notes.some((n) => n.message.includes("snapshot failed")), JSON.stringify(h.notes));
+  } finally {
+    process.env.PATH = path;
+    cleanup(bin);
+    p.done();
+  }
+});
+
 test("a project that versions \u03c0's agent directory: no checkpoint holds the stores, and the project's git does not see them", async () => {
   const agent = tempDir("peg-agent-");
   process.env.PI_CODING_AGENT_DIR = agent;

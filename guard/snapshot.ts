@@ -159,16 +159,29 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 /** A lock this old in a private store was left by a git that crashed: no snapshot runs for minutes. */
 const STALE_LOCK_MS = 10 * 60_000;
 
-/** Retry while another session holds the store's index.lock (5 times, 100 ms backoff); then remove the lock only if it is stale. */
-async function withLockRetry<T>(store: Store, fn: () => Promise<T>): Promise<T> {
+/**
+ * Retry while another session holds the store's index.lock (5 times, 100 ms backoff); then remove the lock only if it is stale.
+ * Retry twice when git could not create the file of a loose object: retention in another process removed the empty
+ * object directory between git creating it and writing into it.
+ */
+async function withRetry<T>(store: Store, fn: () => Promise<T>): Promise<T> {
   let cleared = false;
-  for (let attempt = 1; ; attempt++) {
+  let locked = 0;
+  let unwritten = 0;
+  for (;;) {
     try {
       return await fn();
     } catch (err) {
-      if (!(err instanceof GitError) || !err.stderr.includes("index.lock")) throw err;
-      if (attempt <= 5) {
-        await sleep(100 * attempt);
+      if (!(err instanceof GitError)) throw err;
+      if (err.stderr.includes("unable to create temporary file") && unwritten < 2) {
+        unwritten += 1;
+        await sleep(50 * unwritten);
+        continue;
+      }
+      if (!err.stderr.includes("index.lock")) throw err;
+      locked += 1;
+      if (locked <= 5) {
+        await sleep(100 * locked);
         continue;
       }
       const lock = join(store.dir, "index.lock");
@@ -178,6 +191,25 @@ async function withLockRetry<T>(store: Store, fn: () => Promise<T>): Promise<T> 
       cleared = true;
     }
   }
+}
+
+/**
+ * One snapshot or retention of a store at a time in this process. Retention's `repack -d` and `prune` remove the
+ * empty object directories that a concurrent `write-tree` or `commit-tree` writes into, and that snapshot fails.
+ */
+const pending = new Map<string, Promise<void>>();
+
+function exclusive<T>(store: Pick<Store, "dir">, fn: () => Promise<T>): Promise<T> {
+  const result = (pending.get(store.dir) ?? Promise.resolve()).then(fn);
+  const settled = result.then(
+    () => {},
+    () => {},
+  );
+  pending.set(store.dir, settled);
+  void settled.then(() => {
+    if (pending.get(store.dir) === settled) pending.delete(store.dir);
+  });
+  return result;
 }
 
 // ---------------------------------------------------------------------------
@@ -321,8 +353,12 @@ function storesIn(store: Store): string | undefined {
 }
 
 /** Stage the root in the private index and write its tree. Paths git cannot read are skipped and reported. */
-export async function snapshotTree(store: Store): Promise<TreeResult> {
-  return withLockRetry(store, async () => {
+export function snapshotTree(store: Store): Promise<TreeResult> {
+  return exclusive(store, () => stageTree(store));
+}
+
+function stageTree(store: Store): Promise<TreeResult> {
+  return withRetry(store, async () => {
     const links = await linkedDirectories(store);
     // The private index entries an ignore rule matches, and the files the project tracks although one matches them.
     const [ignored, tracked] = await Promise.all([
@@ -465,13 +501,15 @@ function spelledAs(root: string): (rel: string) => Promise<boolean> {
 }
 
 /** Snapshot the root and keep it under the checkpoint's ref. */
-export async function createCheckpoint(store: Store, session: string, c: CheckpointId): Promise<{ commit: string; unreadable: string[] }> {
-  const { tree, unreadable } = await snapshotTree(store);
-  const subject = c.kind === "run" ? `pi-edit-guard session ${session} run ${c.n}` : `pi-edit-guard session ${session} pre-undo ${c.k} after run ${c.afterRun}`;
-  const commit = text((await runGit(store, ["commit-tree", "--no-gpg-sign", tree, "-m", subject])).stdout);
-  await runGit(store, ["update-ref", refName(session, c), commit]);
-  await touch(join(store.dir, "LAST_USED"));
-  return { commit, unreadable };
+export function createCheckpoint(store: Store, session: string, c: CheckpointId): Promise<{ commit: string; unreadable: string[] }> {
+  return exclusive(store, async () => {
+    const { tree, unreadable } = await stageTree(store);
+    const subject = c.kind === "run" ? `pi-edit-guard session ${session} run ${c.n}` : `pi-edit-guard session ${session} pre-undo ${c.k} after run ${c.afterRun}`;
+    const commit = text((await withRetry(store, () => runGit(store, ["commit-tree", "--no-gpg-sign", tree, "-m", subject]))).stdout);
+    await runGit(store, ["update-ref", refName(session, c), commit]);
+    await touch(join(store.dir, "LAST_USED"));
+    return { commit, unreadable };
+  });
 }
 
 /**
@@ -1082,33 +1120,36 @@ const DAY = 86_400_000;
  * reachable), and `prune` removes unreachable loose objects older than an hour
  * (a commit another session has written but not yet referenced is younger).
  * Packs are also consolidated once there are many: every snapshot that adds
- * content writes one.
+ * content writes one. A snapshot in this process waits until retention has
+ * finished (`exclusive`).
  */
-export async function retain(store: Pick<Store, "dir" | "root">, { keepRuns, storeMaxAgeDays }: Retention, now = Date.now()): Promise<number> {
-  const cutoff = now - storeMaxAgeDays * DAY;
-  const refs: string[] = [];
-  const journals: string[] = [];
-  const emptied: string[] = [];
-  for (const [session, all] of await checkpointsBySession(store)) {
-    const newest = (kind: CheckpointId["kind"]) => all.filter((c) => c.kind === kind).slice(-keepRuns);
-    const kept = new Set([...newest("run"), ...newest("pre-undo")].filter((c) => c.created === undefined || c.created >= cutoff));
-    const oldestKept = all.find((c) => kept.has(c));
-    for (const c of all) {
-      if (kept.has(c)) continue;
-      if (c.commit) refs.push(`delete ${refName(session, c)} ${c.commit}\n`);
-      if (!oldestKept || compareCheckpoints(c, oldestKept) < 0) journals.push(journalDir(store, session, c));
+export function retain(store: Pick<Store, "dir" | "root">, { keepRuns, storeMaxAgeDays }: Retention, now = Date.now()): Promise<number> {
+  return exclusive(store, async () => {
+    const cutoff = now - storeMaxAgeDays * DAY;
+    const refs: string[] = [];
+    const journals: string[] = [];
+    const emptied: string[] = [];
+    for (const [session, all] of await checkpointsBySession(store)) {
+      const newest = (kind: CheckpointId["kind"]) => all.filter((c) => c.kind === kind).slice(-keepRuns);
+      const kept = new Set([...newest("run"), ...newest("pre-undo")].filter((c) => c.created === undefined || c.created >= cutoff));
+      const oldestKept = all.find((c) => kept.has(c));
+      for (const c of all) {
+        if (kept.has(c)) continue;
+        if (c.commit) refs.push(`delete ${refName(session, c)} ${c.commit}\n`);
+        if (!oldestKept || compareCheckpoints(c, oldestKept) < 0) journals.push(journalDir(store, session, c));
+      }
+      if (!oldestKept) emptied.push(join(store.dir, "journal", session));
     }
-    if (!oldestKept) emptied.push(join(store.dir, "journal", session));
-  }
-  if (refs.length) await runGit(store, ["update-ref", "--stdin"], { input: refs.join("") });
-  for (const dir of journals) await rm(dir, RM);
-  for (const dir of emptied) await rmdir(dir).catch(() => {}); // a run that journals meanwhile keeps it
-  const packs = (await readdir(join(store.dir, "objects", "pack")).catch(() => [] as string[])).filter((f) => f.endsWith(".pack")).length;
-  if (refs.length || packs > 25) {
-    await runGit(store, ["repack", "-a", "-d", "-q"]);
-    await runGit(store, ["prune", "--expire=1.hour.ago"]);
-  }
-  return refs.length;
+    if (refs.length) await runGit(store, ["update-ref", "--stdin"], { input: refs.join("") });
+    for (const dir of journals) await rm(dir, RM);
+    for (const dir of emptied) await rmdir(dir).catch(() => {}); // a run that journals meanwhile keeps it
+    const packs = (await readdir(join(store.dir, "objects", "pack")).catch(() => [] as string[])).filter((f) => f.endsWith(".pack")).length;
+    if (refs.length || packs > 25) {
+      await runGit(store, ["repack", "-a", "-d", "-q"]);
+      await runGit(store, ["prune", "--expire=1.hour.ago"]);
+    }
+    return refs.length;
+  });
 }
 
 /**
