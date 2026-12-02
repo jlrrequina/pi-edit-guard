@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.3.4 — 2026-12-02
+
 - Fixed: a snapshot failed when it ran at the same time as retention of the same store. Retention runs after each run's snapshot and at session start. When it drops a checkpoint (from run `keepRuns` + 1 of a session on, or an expired one), it runs `git repack` and `git prune`, and these remove empty object directories. A snapshot's `git write-tree` or `git commit-tree` that wrote into such a directory at the same moment failed: the run was not covered (`edit-guard: snapshot failed (git write-tree failed (exit 128): error: unable to create temporary file: …); this run cannot be undone.`), or `/undo` failed. Now a snapshot waits until retention of its store in the same π process has finished. When retention in another π process causes the failure, the snapshot writes again, up to two times.
 
 ## 0.3.3 — 2026-12-01
