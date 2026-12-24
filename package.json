@@ -66,10 +66,10 @@
     "@earendil-works/pi-coding-agent": ">=1.2.0"
   },
   "devDependencies": {
-    "@earendil-works/pi-ai": "1.7.0",
-    "@earendil-works/pi-coding-agent": "1.7.0",
+    "@earendil-works/pi-ai": "1.10.0",
+    "@earendil-works/pi-coding-agent": "1.10.0",
     "@types/node": "^24.19.4",
-    "fast-check": "4.11.0",
+    "fast-check": "5.0.1",
     "typescript": "^5.9.3"
   },
   "scripts": {
