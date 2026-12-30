@@ -1,7 +1,7 @@
 /** The release scripts the workflow runs: the Unreleased marker, the changelog move and version planning. */
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { pending, releaseChangelog, sectionBody } from "../scripts/changelog.ts";
 import { compareVersions, nextVersion, planRelease } from "../scripts/release.ts";
 
@@ -26,9 +26,9 @@ test("releaseChangelog: the marker goes away with the move; a fresh Unreleased s
   assert.throws(() => releaseChangelog(log("## Unreleased"), "0.1.0", "x"), /already has a "## 0\.1\.0" section/);
 });
 
-test("releaseChangelog keeps every entry and every older section (property)", () => {
+test("releaseChangelog keeps every entry and every older section (property)", async () => {
   const line = fc.stringMatching(/^- [a-z]{1,10}( [a-z]{1,10}){0,2}$/);
-  fc.assert(
+  await fc.assert(
     fc.property(fc.array(line, { minLength: 1, maxLength: 5 }), fc.constantFrom("", " (minor)", " (major)", " (9.9.9)"), (entries, marker) => {
       const text = log(`## Unreleased${marker}`, entries.join("\n"));
       const out = releaseChangelog(text, "1.0.0", "2026-10-20");

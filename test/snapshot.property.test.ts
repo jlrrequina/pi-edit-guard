@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import { chmodSync, existsSync, lstatSync, renameSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { insideRoot, pathKey } from "../guard/paths.ts";
 import { applyRestore, createCheckpoint, findRoot, journal, needsJournal, openStore, prepareRestore } from "../guard/snapshot.ts";
 import type { Checkpoint, Plan, Store } from "../guard/snapshot.ts";
@@ -223,7 +223,7 @@ async function check(gitRoot: boolean, s: Scenario): Promise<void> {
 for (const gitRoot of [true, false]) {
   test(`restore is exact (${gitRoot ? "git root" : "plain directory"}, ${Math.ceil(RUNS / 2)} cases)`, { timeout: 30 * 60_000 }, async () => {
     await fc.assert(
-      fc.asyncProperty(scenario, (s) => check(gitRoot, s)),
+      fc.property(scenario, (s) => check(gitRoot, s)),
       { numRuns: Math.ceil(RUNS / 2), endOnFailure: true },
     );
   });

@@ -145,7 +145,7 @@ Most of a first snapshot is writing one git tree object per directory (django ha
 
 ## Compatibility
 
-π 1.2.0 or later (tested with 1.2.0 and 1.3.0), Node 22.18 or later, and `git`. macOS, Linux and Windows; CI runs every test on all three. On Windows, π needs Git for Windows for its bash tool, and the guard uses the `git.exe` of that installation when `git` is not on the `PATH`.
+π 1.2.0 or later (tested with 1.2.0 and 1.12.0), Node 22.18 or later, and `git`. macOS, Linux and Windows; CI runs every test on all three. On Windows, π needs Git for Windows for its bash tool, and the guard uses the `git.exe` of that installation when `git` is not on the `PATH`.
 
 ## FAQ
 
