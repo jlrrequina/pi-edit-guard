@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Security: [GHSA-8m4j-239q-fh4c](https://github.com/jlrrequina/pi-edit-guard/security/advisories/GHSA-8m4j-239q-fh4c).** On π 1.11 and later, the freshness rule let a write through to an unread or changed file whose path starts with `@` or holds a Unicode space (`@types/global.d.ts`, `会議　メモ.md`). π 1.11 takes such a path as written. The guard still dropped the `@` and made the space a plain one, as π did before, so it checked another file than the one that `edit` and `write` changed. `/undo` did not restore such a file when it was ignored or outside the root. Also since π 1.11, `edit` finds a file by another spelling of its name, as `read` does (a curly apostrophe, NFD accents, a narrow no-break space before AM/PM), and the guard did not check that file. The guard now follows the rules of the π it runs in. π 1.10 and earlier are not affected.
+
 ## 0.3.4 — 2026-12-02
 
 - Fixed: a snapshot failed when it ran at the same time as retention of the same store. Retention runs after each run's snapshot and at session start. When it drops a checkpoint (from run `keepRuns` + 1 of a session on, or an expired one), it runs `git repack` and `git prune`, and these remove empty object directories. A snapshot's `git write-tree` or `git commit-tree` that wrote into such a directory at the same moment failed: the run was not covered (`edit-guard: snapshot failed (git write-tree failed (exit 128): error: unable to create temporary file: …); this run cannot be undone.`), or `/undo` failed. Now a snapshot waits until retention of its store in the same π process has finished. When retention in another π process causes the failure, the snapshot writes again, up to two times.

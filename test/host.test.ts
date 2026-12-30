@@ -53,6 +53,7 @@ test("inside π: real dispatch, built-in tools and codemode's nested calls all p
     writeFile(root, "b.ts", "bee\n");
     writeFile(root, "c.ts", "sea\n");
     writeFile(root, "d.ts", "dee\n");
+    writeFile(root, "@types/g.d.ts", "gee\n");
     initRepo(root);
     const gitBefore = projectGitState(root);
     const script = [
@@ -70,12 +71,13 @@ test("inside π: real dispatch, built-in tools and codemode's nested calls all p
       call("write", { path: "b.ts", content: "clobbered" }),
       call("codemode", { code: script }),
       fauxAssistantMessage([fauxToolCall("read", { path: "d.ts" }), fauxToolCall("read", { path: "d.ts" }), fauxToolCall("read", { path: "d.ts" })], { stopReason: "toolUse" }),
+      call("write", { path: "@types/g.d.ts", content: "clobbered" }),
       fauxAssistantMessage([fauxText("done")]),
     ]);
     await session.prompt("go");
 
     const seen = results(sessionManager);
-    assert.deepEqual(seen.map((r) => r.tool), ["read", "edit", "bash", "edit", "write", "codemode", "read", "read", "read"]);
+    assert.deepEqual(seen.map((r) => r.tool), ["read", "edit", "bash", "edit", "write", "codemode", "read", "read", "read", "write"]);
     assert.equal(seen[1]!.isError, false);
     assert.equal(seen[3]!.text, "edit-guard: a.ts changed since you read it (call #2). Read it again, then retry.");
     assert.equal(seen[4]!.text, "edit-guard: b.ts exists but was not read in this context. Read it, then retry.");
@@ -86,6 +88,7 @@ test("inside π: real dispatch, built-in tools and codemode's nested calls all p
     assert.equal(readFileSync(join(root, "a.ts"), "utf8"), "external\n");
     assert.equal(readFileSync(join(root, "b.ts"), "utf8"), "bee\n");
     assert.equal(readFileSync(join(root, "c.ts"), "utf8"), "see\n", "codemode's nested read made its nested edit valid");
+    assert.equal(readFileSync(join(root, "@types/g.d.ts"), "utf8"), "gee\n", "the write was blocked; π before 1.11 drops the @, so there it made types/g.d.ts");
 
     const sid = sessionManager.getSessionId();
     const store = { dir: storeDir(join(agentDir, "pi-edit-guard"), root), root, git: true };

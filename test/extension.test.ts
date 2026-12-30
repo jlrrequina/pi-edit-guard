@@ -65,6 +65,37 @@ test("a run: read→edit allowed, stale or unread writes blocked, one run ref in
   }
 });
 
+test("a path π takes as written since 1.11 (a leading @, a Unicode space, a macOS spelling): an unread file is not changed; after a read the edit goes through, and /undo restores it", async () => {
+  const p = project();
+  try {
+    // Before 1.11, π dropped the @ and made the space a plain one. So a write of an unread path makes a new file
+    // there, and the paths that are read exist in both forms: this holds on every supported π.
+    const unread = ["@unread/g.d.ts", "unread\u3000b.md"];
+    const read = ["@types/g.d.ts", "a\u3000b.md", "@x/ignored.log"];
+    for (const f of [...unread, "d\u2019accord.txt", ...read, "types/g.d.ts", "a b.md", "x/ignored.log"]) writeFile(p.root, f, "old\n");
+    const before = readTree(p.root);
+    const h = new Harness(p.root);
+    await h.startSession();
+    await h.run(async () => {
+      for (const path of unread) {
+        await h.call("edit", edit(path, "old", "new"));
+        await h.call("write", { path, content: "new\n" });
+      }
+      await h.call("edit", edit("d'accord.txt", "old", "new")); // since 1.11, edit finds the file with the curly apostrophe
+      const now = readTree(p.root);
+      for (const [f, node] of before) assert.deepEqual(now.get(f), node, `${f} was not read, so it is as it was`);
+      for (const path of read) {
+        await h.call("read", { path });
+        assert.match((await h.call("edit", edit(path, "old", "new"))).text, /Successfully replaced/);
+      }
+    });
+    await h.command("undo", "--yes");
+    assert.deepEqual(readTree(p.root), before);
+  } finally {
+    p.done();
+  }
+});
+
 test("warm-up: the first prompt snapshots the root in the background, before any change; it records no checkpoint", async () => {
   const p = project();
   try {

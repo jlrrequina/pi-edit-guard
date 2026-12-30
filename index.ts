@@ -11,13 +11,13 @@
 import { appendFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import { getAgentDir, VERSION } from "@earendil-works/pi-coding-agent";
 import type { ExtensionAPI, ExtensionCommandContext, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { configPath, loadConfig, withRegisteredWriteTools } from "./config.ts";
 import type { Config, WriteTool } from "./config.ts";
 import { checkWrite, hashFile, observeBefore } from "./guard/freshness.ts";
 import { callKey, checkRepeat, failureNotice, recordFailure, recordMutation, recordSuccess, repeatBlocked, repeatNotice } from "./guard/loop.ts";
-import { fileKey, insideRoot, pathKey, readPath, toolPath } from "./guard/paths.ts";
+import { editPath, fileKey, insideRoot, pathKey, pathRules, readPath, toolPath } from "./guard/paths.ts";
 import {
   applyRestore,
   checkpointName,
@@ -74,6 +74,8 @@ type Call = {
 };
 
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+const rules = pathRules(VERSION);
 
 function debug(event: string, data: Record<string, unknown>): void {
   if (process.env.PI_EDIT_GUARD_DEBUG !== "1") return;
@@ -319,7 +321,7 @@ export default function piEditGuard(pi: ExtensionAPI): void {
       const spec = writeTool(tool, input);
       if (spec) {
         const shownPath = input[spec.path] as string;
-        const abs = toolPath(shownPath, ctx.cwd);
+        const abs = (tool === "edit" ? editPath : toolPath)(shownPath, ctx.cwd, rules);
         call.write = { abs, spec };
         if (toggles.freshness) {
           const verdict = await checkWrite(state.observations, abs, shownPath);
@@ -364,7 +366,7 @@ export default function piEditGuard(pi: ExtensionAPI): void {
     // INV1: hash before the read runs; a change in between can only cause a false block
     if (config.readTools.has(tool) && typeof input.path === "string") {
       try {
-        call.read = await observeBefore(readPath(input.path, ctx.cwd));
+        call.read = await observeBefore(readPath(input.path, ctx.cwd, rules));
       } catch {
         // no observation: a later write blocks until the next read
       }
